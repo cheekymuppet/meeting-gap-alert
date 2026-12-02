@@ -1,5 +1,6 @@
 # Local runtime (per machine)
 state.json
+config.json
 check.log
 launchd.out.log
 launchd.err.log

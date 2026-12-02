@@ -1,8 +1,12 @@
 # Install guide (no Cursor needed)
 
-This Mac helper checks **your** Google Calendar every 5 minutes. If a meeting you accepted is starting **now**, and either you had **more than 5 minutes free** before it **or** it **overlaps** another meeting you’re in, a dialog pops up (with a sound).
+This Mac helper checks **your** Google Calendar every 5 minutes and can pop up a dialog (with a sound) when a meeting starts.
 
-Solo work blockers (only you on the invite) do not get a popup themselves and do not suppress the popup for the next real meeting.
+**Default mode (`gaps`):** alert if you had **more than 5 minutes free** before it, or if it **overlaps** another real meeting.
+
+**All-meetings mode (`all`):** alert for every real meeting (still skips work blockers).
+
+**Work blockers** are events **you organise** (you are the owner), with nobody else listed — or Focus Time. Invites from someone else are never blockers, even when the guest list is hidden.
 
 Expect **15–25 minutes** the first time (mostly Google sign-in).
 
@@ -120,7 +124,15 @@ gws calendar +agenda --today --format table
 
 ```bash
 chmod +x install.sh uninstall.sh check_meeting_gap.py
-./install.sh
+./install.sh                 # mode=gaps (default)
+# ./install.sh --mode all    # every non-blocker meeting
+```
+
+Switch later without reinstalling:
+
+```bash
+python3 check_meeting_gap.py --set-mode gaps
+python3 check_meeting_gap.py --set-mode all
 ```
 
 ### Test
@@ -154,12 +166,13 @@ You want `com.meeting-gap-alert`. Middle column `0` means the last run succeeded
 | Rule | Behaviour |
 |------|-----------|
 | When | Near meeting **start** (within the 5‑minute check) |
-| Which meetings | Timed **accepted** / **tentative** (and ones you organised) |
+| Which meetings | Timed **accepted** / **tentative** |
 | Ignored | Declined, not responded, all‑day, cancelled, free/transparent |
-| Solo work blockers | Only you on the invite (or Focus Time) — ignored for gap/back-to-back |
-| Gap | Popup if **>5 minutes** free before |
-| Overlap | Popup if another **real** meeting is still running |
-| Back‑to‑back | Quiet after a real meeting; popup if only a solo blocker came before |
+| Work blockers | **You** are the organizer and nobody else is listed (or Focus Time) — no popup; ignored for gap/back-to-back |
+| Hidden guest lists | Still a real meeting if someone else owns the event |
+| Mode `gaps` | Popup if **>5 minutes** free, or overlapping another real meeting |
+| Mode `all` | Popup for every non-blocker meeting |
+| Back‑to‑back (`gaps`) | Quiet after a real meeting; popup if only a work blocker came before |
 
 ---
 

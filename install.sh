@@ -1,10 +1,34 @@
 #!/bin/zsh
 # Install the meeting-gap popup LaunchAgent for the current Mac user.
+# Usage: ./install.sh [--mode gaps|all]
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 LABEL="com.meeting-gap-alert"
 PLIST_DST="$HOME/Library/LaunchAgents/$LABEL.plist"
+MODE="gaps"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --mode)
+      MODE="${2:-}"
+      shift 2
+      ;;
+    --mode=*)
+      MODE="${1#--mode=}"
+      shift
+      ;;
+    *)
+      echo "Usage: $0 [--mode gaps|all]" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ "$MODE" != "gaps" && "$MODE" != "all" ]]; then
+  echo "ERROR: --mode must be 'gaps' or 'all' (got: $MODE)" >&2
+  exit 1
+fi
 
 chmod +x "$DIR/check_meeting_gap.py" "$DIR/install.sh" "$DIR/uninstall.sh" 2>/dev/null || true
 
@@ -30,7 +54,9 @@ if ! command -v gws >/dev/null 2>&1 && [[ ! -x /opt/homebrew/bin/gws ]] && [[ ! 
 fi
 
 echo "Using Python: $PYTHON"
-echo "Checking calendar access (lists today's gap meetings)..."
+echo "Setting mode=$MODE"
+"$PYTHON" "$DIR/check_meeting_gap.py" --set-mode "$MODE"
+echo "Checking calendar access..."
 "$PYTHON" "$DIR/check_meeting_gap.py" --list
 
 # Generate a per-user plist (paths differ per laptop)
@@ -95,9 +121,13 @@ else
 fi
 
 echo
-echo "Installed. It will check your Google Calendar every 5 minutes (:00, :05, … :55)."
+echo "Installed (mode=$MODE). Checks Google Calendar every 5 minutes (:00, :05, … :55)."
 echo "Status:"
 launchctl list | grep meeting-gap || true
+echo
+echo "Switch mode later without reinstalling:"
+echo "  $PYTHON $DIR/check_meeting_gap.py --set-mode gaps   # free-time / overlap only"
+echo "  $PYTHON $DIR/check_meeting_gap.py --set-mode all    # every non-blocker meeting"
 echo
 echo "Test popup:"
 echo "  $PYTHON $DIR/check_meeting_gap.py --force-popup"

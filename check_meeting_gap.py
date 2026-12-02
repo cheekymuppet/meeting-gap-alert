@@ -15,11 +15,14 @@ from zoneinfo import ZoneInfo
 
 DIR = Path(__file__).resolve().parent
 STATE_PATH = DIR / "state.json"
+CONFIG_PATH = DIR / "config.json"
 LOG_PATH = DIR / "check.log"
 GAP_MINUTES = 5
 GRACE_SECONDS = 300  # cover up to next 5-minute poll (and short sleep delays)
 POLL_LOOKAHEAD = timedelta(hours=12)
 SOUND = "/System/Library/Sounds/Glass.aiff"
+MODES = ("gaps", "all")
+DEFAULT_MODE = "gaps"
 
 
 def find_gws() -> str:
@@ -134,20 +137,20 @@ def counts_as_meeting(event: dict[str, Any]) -> bool:
     return status in {"accepted", "tentative"}
 
 
-def is_solo_work_blocker(event: dict[str, Any]) -> bool:
-    """True for focus/work blocks where you are the only person on the invite.
+def is_work_blocker(event: dict[str, Any]) -> bool:
+    """True for personal work/focus blocks you own.
 
-    These do not suppress popups for the next real meeting (even if back-to-back).
+    A blocker is an event you organise (organizer.self), with nobody else listed,
+    or a Focus Time block. Meetings someone else owns are never blockers — even
+    when the guest list is hidden and only you appear in attendees.
     """
     if event.get("eventType") == "focusTime":
         return True
-    attendees = event.get("attendees") or []
-    if not attendees:
-        organizer = event.get("organizer") or {}
-        creator = event.get("creator") or {}
-        return bool(organizer.get("self") or creator.get("self"))
-    # Anyone else on the invite (even if not accepted) → treat as a real meeting
-    return all(a.get("self") for a in attendees)
+    organizer = event.get("organizer") or {}
+    if not organizer.get("self"):
+        return False
+    others = [a for a in (event.get("attendees") or []) if not a.get("self")]
+    return len(others) == 0
 
 
 def meet_link(event: dict[str, Any]) -> str | None:
@@ -197,30 +200,34 @@ def fetch_events(now: datetime, tz: ZoneInfo) -> list[dict[str, Any]]:
                 "end": end,
                 "link": meet_link(ev),
                 "htmlLink": ev.get("htmlLink"),
-                "solo_blocker": is_solo_work_blocker(ev),
+                "solo_blocker": is_work_blocker(ev),
             }
         )
     meetings.sort(key=lambda m: m["start"])
     return meetings
 
 
-def alertable_meetings(meetings: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Popup for real meetings after a >5m gap, or overlapping another real meeting.
+def alertable_meetings(meetings: list[dict[str, Any]], mode: str = DEFAULT_MODE) -> list[dict[str, Any]]:
+    """Select meetings that should popup.
 
-    Solo work blockers (only you on the invite) never get a popup and never count as
-    the previous meeting for gap / back-to-back suppression.
+    Work blockers you own never get a popup and never count toward gap/back-to-back.
+
+    mode=gaps (default): after >5m free, or overlapping another real meeting.
+    mode=all: every real (non-blocker) meeting at start.
     """
     gap = timedelta(minutes=GAP_MINUTES)
     out: list[dict[str, Any]] = []
     prev_end: datetime | None = None
     for m in meetings:
         if m.get("solo_blocker"):
-            # Focus/work block — ignore for alerts and for "previous meeting" timing
+            # Owned work/focus block — ignore for alerts and for previous-meeting timing
             continue
 
         reason: str | None = None
-        if prev_end is None:
-            # First real meeting of the day (or after only solo blocks) — treat as a gap
+        if mode == "all":
+            reason = "meeting"
+        elif prev_end is None:
+            # First real meeting of the day (or after only owned blocks) — treat as a gap
             reason = "gap"
         elif m["start"] < prev_end:
             # Starts while another real meeting is still running
@@ -239,6 +246,24 @@ def alertable_meetings(meetings: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def load_mode(cli_mode: str | None) -> str:
+    if cli_mode:
+        return cli_mode
+    if CONFIG_PATH.exists():
+        try:
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            mode = str(data.get("mode", DEFAULT_MODE)).strip().lower()
+            if mode in MODES:
+                return mode
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            pass
+    return DEFAULT_MODE
+
+
+def save_mode(mode: str) -> None:
+    CONFIG_PATH.write_text(json.dumps({"mode": mode}, indent=2) + "\n", encoding="utf-8")
+
+
 def due_now(meeting: dict[str, Any], now: datetime) -> bool:
     start = meeting["start"]
     if now < start:
@@ -251,6 +276,9 @@ def show_popup(meeting: dict[str, Any], dry_run: bool) -> None:
     if reason == "overlap":
         title = "Overlapping meeting — switch?"
         hint = "This overlaps another meeting you're in."
+    elif reason == "meeting":
+        title = "Meeting starting now"
+        hint = "A meeting on your calendar is starting."
     else:
         title = "Meeting starting now"
         hint = "You had free time before this — don't miss it."
@@ -305,10 +333,20 @@ def resolve_timezone() -> ZoneInfo:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Popup at start for gap-before or overlapping accepted meetings"
+        description="Popup at start for gap/overlap or all non-blocker accepted meetings"
     )
     parser.add_argument("--dry-run", action="store_true", help="Print actions; no popup / no state write")
     parser.add_argument("--list", action="store_true", help="List alertable meetings for today and exit")
+    parser.add_argument(
+        "--mode",
+        choices=sorted(MODES),
+        help="gaps=after free time or overlap (default); all=every non-blocker meeting",
+    )
+    parser.add_argument(
+        "--set-mode",
+        choices=sorted(MODES),
+        help="Save mode to config.json for the LaunchAgent and exit",
+    )
     parser.add_argument(
         "--now",
         help="ISO timestamp override for testing (local or offset)",
@@ -317,6 +355,12 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if args.set_mode:
+            save_mode(args.set_mode)
+            print(f"Saved mode={args.set_mode} to {CONFIG_PATH}")
+            return 0
+
+        mode = load_mode(args.mode)
         tz = resolve_timezone()
         if args.now:
             raw = args.now
@@ -329,20 +373,22 @@ def main() -> int:
             now = datetime.now(tz)
 
         meetings = fetch_events(now, tz)
-        alerts = alertable_meetings(meetings)
+        alerts = alertable_meetings(meetings, mode=mode)
 
         if args.list:
             solos = [m for m in meetings if m.get("solo_blocker")]
             reals = [m for m in meetings if not m.get("solo_blocker")]
             print(f"Now: {now.isoformat()} ({tz})")
-            print(f"Counting events: {len(meetings)} (real meetings: {len(reals)}, solo blockers: {len(solos)})")
+            print(f"Mode: {mode}")
+            print(f"Counting events: {len(meetings)} (real meetings: {len(reals)}, work blockers: {len(solos)})")
             if solos:
-                print("Solo work blockers (ignored for gap/back-to-back):")
+                print("Work blockers you own (never alert; ignored for gap/back-to-back):")
                 for m in solos:
                     print(
                         f"  [blocker] {m['start'].strftime('%H:%M')}-{m['end'].strftime('%H:%M')}  {m['summary']}"
                     )
-            print(f"Alertable (gap >{GAP_MINUTES}m or overlap): {len(alerts)}")
+            label = "every non-blocker" if mode == "all" else f"gap >{GAP_MINUTES}m or overlap"
+            print(f"Alertable ({label}): {len(alerts)}")
             for m in alerts:
                 print(
                     f"  [{m['reason']:7}] {m['start'].strftime('%H:%M')}-{m['end'].strftime('%H:%M')}  {m['summary']}"
