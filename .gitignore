@@ -1,0 +1,17 @@
+# Local runtime (per machine)
+state.json
+check.log
+launchd.out.log
+launchd.err.log
+
+# OS / editor
+.DS_Store
+*.swp
+*~
+
+# Local secrets (never commit)
+client_secret.json
+credentials.json
+credentials.enc
+.env
+.env.*
